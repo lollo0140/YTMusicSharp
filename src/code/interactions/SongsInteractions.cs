@@ -33,7 +33,7 @@ namespace YoutubeMusic
                     await Requester.PostRequest(endpointUrl: "like/dislike", cookies: headers, payload: payload);
                     break;
                 case LikeStatus.NEUTRAL:
-                    await Requester.PostRequest(endpointUrl: "like/removelike    ", cookies: headers, payload: payload);
+                    await Requester.PostRequest(endpointUrl: "like/removelike", cookies: headers, payload: payload);
                     break;
             }
 
