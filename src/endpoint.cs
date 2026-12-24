@@ -55,8 +55,70 @@ namespace YoutubeMusic
 
     public class YTMusicSharp
     {
-        private YoutubeDL? videoGetter = null;
+        internal volatile YoutubeDL? videoGetter = null;
         private readonly JsonObject? youtubHeaders = [];
+
+        private static readonly SemaphoreSlim ytDlpSem = new(1, 1);
+        private static readonly object ytDlpGetterSync = new();
+        private static bool ytDlpReady;
+        private static string YtDlpPath => Path.Combine(AppContext.BaseDirectory, Utils.YtDlpBinaryName);
+
+        /// <summary>
+        /// Si assicura che yt-dlp.exe sia presente nella cartella dell'app.
+        /// Scarica l'ultima release solo se manca; se è vecchio di oltre 14 giorni
+        /// lo aggiorna in background senza bloccare la riproduzione.
+        /// </summary>
+        internal static async Task EnsureYtDlpAsync()
+        {
+            if (ytDlpReady && File.Exists(YtDlpPath) && new FileInfo(YtDlpPath).Length > 0)
+                return;
+
+            await ytDlpSem.WaitAsync();
+            try
+            {
+                string path = YtDlpPath;
+                if (ytDlpReady && File.Exists(path) && new FileInfo(path).Length > 0)
+                    return;
+
+                if (!File.Exists(path) || new FileInfo(path).Length == 0)
+                {
+                    Console.WriteLine("[yt-dlp] Download dell'ultima versione...");
+                    await Utils.DownloadYtDlp(AppContext.BaseDirectory);
+                }
+                else if ((DateTime.UtcNow - File.GetLastWriteTimeUtc(path)).TotalDays > 14)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await ytDlpSem.WaitAsync();
+                            Console.WriteLine("[yt-dlp] Aggiornamento in background...");
+                            await Utils.DownloadYtDlp(AppContext.BaseDirectory);
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"[yt-dlp] Aggiornamento non riuscito: {ex.Message}");
+                        }
+                        finally { ytDlpSem.Release(); }
+                    });
+                }
+
+                ytDlpReady = true;
+            }
+            finally
+            {
+                ytDlpSem.Release();
+            }
+        }
+
+        internal YoutubeDL GetVideoGetter()
+        {
+            if (videoGetter != null) return videoGetter;
+            lock (ytDlpGetterSync)
+            {
+                return videoGetter ??= new YoutubeDL { YoutubeDLPath = YtDlpPath };
+            }
+        }
 
 
         //endpoints: -----------------
@@ -65,6 +127,7 @@ namespace YoutubeMusic
         public Browse BrowseEndpoint { get; }
         public Library LibraryEndpoint { get; }
         public Interactions InteractionsEndpoint { get; }
+        public Misc Miscellaneous { get; }
 
 
 
@@ -81,6 +144,8 @@ namespace YoutubeMusic
             this.BrowseEndpoint = new Browse(this.youtubHeaders!, this);
             this.LibraryEndpoint = new Library(this.youtubHeaders!, this);
             this.InteractionsEndpoint = new Interactions(this.youtubHeaders!, this);
+            this.Miscellaneous = new Misc(this.youtubHeaders!, this);
+
 
             YtWriteLine("api ready to use");
         }
@@ -99,106 +164,12 @@ namespace YoutubeMusic
         }
 
 
-
-
-
-        public async Task<JsonObject> GetLyrics(
-            string name,
-            string artist,
-            string? album = null,
-            int? duration = null
-        )
-        {
-
-            var queryParams = new Dictionary<string, string>
-            {
-                { "track_name", name },
-                { "artist_name", artist },
-            };
-
-            if (album != null)
-            {
-                queryParams.Add("album_name", album);
-            }
-
-            if (duration != null)
-            {
-                queryParams.Add("duration", duration.ToString()!);
-            }
-
-
-            using var content = new FormUrlEncodedContent(queryParams);
-            string queryString = await content.ReadAsStringAsync();
-            string completeQuery = $"https://lrclib.net/api/get?{queryString}";
-
-            var res = await new HttpClient().GetAsync(completeQuery);
-
-            JsonObject? rBody = (JsonObject?)JsonNode.Parse(await res.Content.ReadAsStringAsync());
-
-
-            if (rBody == null) return [];
-
-            string syncLyrics = rBody?["syncedLyrics"]?.GetValue<string>() ?? "";
-
-
-            List<string> sliced = [.. syncLyrics.Split("\n")];
-
-            JsonArray formatted = [];
-
-            sliced.ForEach(x =>
-            {
-
-                if (x.Length < 2)
-                {
-                    return;
-                }
-
-                int start = 1;
-                int end = x.IndexOf(']', start);
-
-                string timestamp = x.Substring(start, end - start);
-
-                string content = x[(end + 2)..];
-
-
-                if (TimeSpan.TryParseExact(timestamp, @"mm\:ss\.ff", CultureInfo.InvariantCulture, out TimeSpan timeSpan))
-                {
-                    double totalSeconds = timeSpan.TotalSeconds; // Es: 9.35
-
-                    JsonObject node = new()
-                    {
-                        ["timestamp"] = timestamp,
-                        ["seconds"] = (int)totalSeconds,
-                        ["content"] = content
-                    };
-                    formatted.Add(node);
-                }
-            });
-
-
-            JsonObject finalResult = new()
-            {
-                ["plainLyrics"] = rBody?["plainLyrics"]?.GetValue<string>() ?? "",
-                ["syncedLyrics"] = formatted
-            };
-
-            return finalResult;
-        }
-
         public async Task DownloadVideoById(string id, string path, AudioQuality audioQuality = AudioQuality.HIGH)
         {
             var videoUrl = $"https://youtube.com/watch?v={id}";
 
-            if (videoGetter == null)
-            {
-                videoGetter ??= new YoutubeDL
-                {
-                    YoutubeDLPath = "yt-dlp"
-                };
-
-                await Utils.DownloadYtDlp();
-
-            }
+            await EnsureYtDlpAsync();
+            var downloader = GetVideoGetter();
 
             var options = new OptionSet
             {
@@ -212,7 +183,7 @@ namespace YoutubeMusic
                 Console.WriteLine($"[yt-dlp] {p.Progress * 100:F1}% - Velocità: {p.DownloadSpeed}");
             });
 
-            var result = await videoGetter.RunVideoDownload(
+            var result = await downloader.RunVideoDownload(
                 videoUrl,
                 progress: progress,
                 overrideOptions: options

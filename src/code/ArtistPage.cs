@@ -41,6 +41,7 @@ namespace YoutubeMusic
             if (parsedPageHeader != null)
             {
                 parsedSections["header"] = parsedPageHeader;
+                parsedPageHeader["browseId"] = BrowseId;
             }
 
 

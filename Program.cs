@@ -12,6 +12,4 @@
 
 
 
-// var a = await ytClient.BrowseEndpoint.FetchArtistPage("UCFIT0GqFr2l356NmQ-NykBw");
-
-// System.Console.WriteLine(a);
+// await ytClient.Miscellaneous.TryDownloadTrackVisualizer("./videoTagliato.mp4", "brain fog", "slayr");
